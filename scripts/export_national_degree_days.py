@@ -147,3 +147,56 @@ plot(["actual_2024", "actual_2025", "standard_2030", "extreme_2030"], "national_
 # Monthly comparison for the message
 m = pd.DataFrame({f"{v}_{k}": SER[k][1][v].groupby(SER[k][1].index.str[:2].astype(int)).sum() for v in ["cdd", "hdd"] for k in SER})
 print(m.round(0).to_string())
+
+# --- Realized 2024 only ------------------------------------------------------
+def realized(year):
+    parts = []
+    for s, d in pd.read_excel("raw_data/HDD14_CDD21.xlsx", sheet_name=None).items():
+        if not s[:2].isdigit():
+            continue
+        d = d.iloc[:, :6].copy()
+        d.columns = ["date", "tmin", "tmax", "tavg", "hdd", "cdd"]
+        d["date"] = pd.to_datetime(d.date)
+        d = d[d.date.dt.year == year]
+        d.insert(1, "province", s[3:])
+        d["weight"] = w[norm(s[3:])]
+        parts.append(d)
+    p = pd.concat(parts)
+    nat = p.assign(**{c: p[c] * p.weight for c in ["tmin", "tmax", "tavg", "hdd", "cdd"]}).groupby("date")[
+        ["tmin", "tmax", "tavg", "hdd", "cdd"]].sum()
+    for c in ["hdd", "cdd"]:
+        nat[f"{c}_7d"] = nat[c].rolling(7, center=True, min_periods=1).mean()
+    mon = nat.groupby(nat.index.month).agg(hdd=("hdd", "sum"), cdd=("cdd", "sum"), tavg_mean=("tavg", "mean"))
+    mon.index.name = "month"
+    ann = pd.DataFrame([{"year": year, "days": len(nat), "HDD": nat.hdd.sum(), "CDD": nat.cdd.sum(),
+                         "HDD_Dec_Feb": nat.hdd[nat.index.month.isin([12, 1, 2])].sum(),
+                         "CDD_Jun_Aug": nat.cdd[nat.index.month.isin([6, 7, 8])].sum(),
+                         "mean_temp_C": nat.tavg.mean(), "hottest_day_CDD": nat.cdd.max(),
+                         "hottest_day": nat.cdd.idxmax().date(), "coldest_day_HDD": nat.hdd.max(),
+                         "coldest_day": nat.hdd.idxmax().date()}])
+    pann = p.groupby("province").agg(weight=("weight", "first"), HDD=("hdd", "sum"), CDD=("cdd", "sum"),
+                                     mean_temp_C=("tavg", "mean")).sort_values("weight", ascending=False).reset_index()
+    readme = pd.DataFrame([
+        ("What this file contains", f"Realized (observed) daily heating and cooling degree days for {year}, peninsular Spain: national series and the 47 provinces."),
+        ("Source", "Observed provincial file used to estimate the demand model (HDD14_CDD21.xlsx, 2018-2025). Not one of Eduardo's 2030 files."),
+        ("HDD / CDD", "HDD base 14 °C (heating need), CDD base 21 °C (cooling need), daily, in degree days. A day at 9 °C has HDD = 5; a day at 25 °C has CDD = 4."),
+        ("National value", "Weighted average of the 47 provincial values: sum over provinces of w_p x value_p (weights sum to 1). Same for tmin, tmax, tavg."),
+        ("Weights (small-consumer weighted)", "w_p = province's share of small-consumer (household and small-business) electricity demand, mean over June 2021-December 2025. Madrid 13.2%, Barcelona 11.6%. Same weights as in the demand regressions (M1-M4)."),
+        ("Columns, National_daily", "date; tmin/tmax/tavg = national daily minimum/maximum/mean temperature (°C); hdd, cdd = national daily degree days; hdd_7d, cdd_7d = centred 7-day moving averages (for plotting)."),
+        ("Monthly and Annual", "Degree days are SUMS of the daily values (not averages); tavg_mean / mean_temp_C are averages; hottest/coldest day = largest single daily value."),
+        ("Province_daily", "Raw provincial values as in the source file, with each province's weight. Province_annual: provincial totals."),
+        ("Leap year", "2024 has 366 days (29 February included)." if year % 4 == 0 else "-"),
+    ], columns=["item", "explanation"])
+    f = OUT / f"realized_degree_days_{year}.xlsx"
+    with pd.ExcelWriter(f) as xw:
+        readme.to_excel(xw, sheet_name="README", index=False)
+        ann.round(2).to_excel(xw, sheet_name="Annual", index=False)
+        mon.round(2).reset_index().to_excel(xw, sheet_name="Monthly", index=False)
+        nat.round(3).reset_index().assign(date=lambda x: x.date.dt.date).to_excel(xw, sheet_name="National_daily", index=False)
+        pann.round(2).to_excel(xw, sheet_name="Province_annual", index=False)
+        p.assign(date=p.date.dt.date).round(3).to_excel(xw, sheet_name="Province_daily", index=False)
+    openpyxl_book(f)
+    print(ann.T)
+
+
+realized(2024)
